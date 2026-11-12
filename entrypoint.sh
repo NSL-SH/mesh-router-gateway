@@ -9,6 +9,9 @@ export BACKEND_URL="${BACKEND_URL:-http://localhost:8192}"
 export CACHE_TTL="${CACHE_TTL:-60}"
 # Serve-stale: how long the last resolution is used while the backend cannot answer (0 = off)
 export RESOLVE_STALE_TTL="${RESOLVE_STALE_TTL:-86400}"
+# Negative cache: how long "nothing to proxy" (unknown name, no routes, no usable route) is
+# kept, so an offline box's traffic is not one backend (Firestore) lookup per request (0 = off)
+export RESOLVE_NEGATIVE_TTL="${RESOLVE_NEGATIVE_TTL:-30}"
 # No default: empty = unknown names get a 404 (a fallback nothing listened on gave a 502).
 export DEFAULT_BACKEND="${DEFAULT_BACKEND:-}"
 # TLS listener (SNI router, see nginx/lua/sni_router.lua): 8443 behind a TCP
@@ -19,7 +22,7 @@ GATEWAY_TLS_PROXY_PROTOCOL="${GATEWAY_TLS_PROXY_PROTOCOL:-0}"
 
 echo "  SERVER_DOMAIN: ${SERVER_DOMAIN}"
 echo "  BACKEND_URL: ${BACKEND_URL}"
-echo "  CACHE_TTL: ${CACHE_TTL}s (stale: ${RESOLVE_STALE_TTL}s)"
+echo "  CACHE_TTL: ${CACHE_TTL}s (stale: ${RESOLVE_STALE_TTL}s, negative: ${RESOLVE_NEGATIVE_TTL}s)"
 echo "  GATEWAY_TLS_PORT: ${GATEWAY_TLS_PORT} (proxy protocol: ${GATEWAY_TLS_PROXY_PROTOCOL})"
 
 # Routed tunnel: the WireGuard subnet (TUNNEL_SUBNET) is reached through the tunnel
@@ -93,7 +96,7 @@ if [ "${GATEWAY_FALLBACK_CERTS:-off}" = "on" ]; then
     GATEWAY_FALLBACK_DIR="${GATEWAY_STATE_DIR}/fallback"
     mkdir -p "${GATEWAY_FALLBACK_DIR}"
 fi
-envsubst '${SERVER_DOMAIN} ${BACKEND_URL} ${CACHE_TTL} ${RESOLVE_STALE_TTL} ${DEFAULT_BACKEND} ${TUNNEL_SUBNET} ${GATEWAY_FALLBACK_DIR}' \
+envsubst '${SERVER_DOMAIN} ${BACKEND_URL} ${CACHE_TTL} ${RESOLVE_STALE_TTL} ${RESOLVE_NEGATIVE_TTL} ${DEFAULT_BACKEND} ${TUNNEL_SUBNET} ${GATEWAY_FALLBACK_DIR}' \
     < /etc/nginx/lua/config.lua.template \
     > /etc/nginx/lua/config.lua
 

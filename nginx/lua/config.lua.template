@@ -19,6 +19,10 @@ config.cache_ttl = ${CACHE_TTL}
 -- Serve-stale: seconds a resolution is kept for when the backend cannot answer (0 = off)
 config.stale_ttl = ${RESOLVE_STALE_TTL}
 
+-- Negative cache: seconds "nothing to proxy" (unknown name, no routes, no usable route) is
+-- kept before the backend is asked again (0 = off)
+config.negative_ttl = ${RESOLVE_NEGATIVE_TTL}
+
 -- Static routing overrides (optional)
 config.override = {}
 

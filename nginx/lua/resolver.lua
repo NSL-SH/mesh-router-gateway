@@ -88,6 +88,50 @@ local STALE_PREFIX = "stale:"
 local BACKEND_DOWN_KEY = "backend:down"
 local BACKEND_DOWN_HOLD = 30
 
+-- Negative cache: an answer with nothing to proxy (unknown name, no routes, no usable route)
+-- is kept under "neg:" for config.negative_ttl seconds, holding why. Without it every request
+-- to an offline box was one backend lookup — one Firestore read — and a busy dead name spent
+-- the staging project's daily read quota (2026-11-12). The TLS path caches its "-" the same way.
+local NEG_PREFIX = "neg:"
+
+-- "not_found" / "no_routes" hold for every request to the name; "no_route_selected" only for
+-- requests selected the same way: scheme, X-Mesh-Force, and whether another gateway handed
+-- it over (a handed-over request gets no handoff peer, a fresh one may)
+local function negative_key(subdomain, reason, scheme)
+    if reason == "no_route_selected" then
+        return NEG_PREFIX .. subdomain .. "|" .. (scheme or "") .. "|" .. (ngx.var.http_x_mesh_force or "")
+            .. "|" .. (ngx.var.http_x_mesh_handoff ~= nil and "h" or "")
+    end
+    return NEG_PREFIX .. subdomain
+end
+
+local function remember_negative(cache, subdomain, reason, scheme)
+    local ttl = tonumber(config.negative_ttl) or 30
+    if cache and ttl > 0 then
+        cache:set(negative_key(subdomain, reason, scheme), reason, ttl)
+    end
+end
+
+local function recall_negative(cache, subdomain, scheme)
+    return cache:get(negative_key(subdomain, "not_found"))
+        or cache:get(negative_key(subdomain, "no_route_selected", scheme))
+end
+
+-- Answer "nothing to proxy" for `reason` (the same whether fresh or from the negative cache)
+local function answer_negative(reason, subdomain, req_id, start_time, cached)
+    local from = cached and " (cached)" or ""
+    if reason == "no_route_selected" then
+        ngx.log(ngx.ERR, "[", req_id, "] resolve_error reason=no_route_selected subdomain=", subdomain, from, " elapsed=", elapsed_ms(start_time), "ms")
+        return ngx.exit(ngx.HTTP_BAD_GATEWAY)
+    end
+    local why = reason == "not_found" and "domain_not_found" or reason
+    ngx.log(ngx.WARN, "[", req_id, "] resolve_error reason=", why, " subdomain=", subdomain, from, " elapsed=", elapsed_ms(start_time), "ms")
+    if use_default_backend(why .. " subdomain=" .. subdomain, req_id) then
+        return
+    end
+    return ngx.exit(ngx.HTTP_NOT_FOUND)
+end
+
 -- Retry settings for backend queries (handles transient DNS failures)
 -- DNS failures seem to recover within ~110ms based on logs, so use 150ms delay
 local BACKEND_MAX_RETRIES = 3
@@ -572,6 +616,14 @@ local function resolve()
         end
     end
 
+    -- Nothing to proxy moments ago: same answer, no backend lookup
+    if not best_route and not peer and not cached_routes_json and cache then
+        local neg = recall_negative(cache, subdomain, original_scheme)
+        if neg then
+            return answer_negative(neg, subdomain, req_id, start_time, true)
+        end
+    end
+
     -- Only fetch from backend if no cache hit
     if not best_route and not peer then
         ngx.log(ngx.INFO, "[", req_id, "] cache_miss subdomain=", subdomain)
@@ -610,11 +662,8 @@ local function resolve()
 
         if not data then
             if err == "not_found" then
-                ngx.log(ngx.WARN, "[", req_id, "] resolve_error reason=domain_not_found subdomain=", subdomain, " elapsed=", elapsed_ms(start_time), "ms")
-                if use_default_backend("domain_not_found subdomain=" .. subdomain, req_id) then
-                    return
-                end
-                ngx.exit(ngx.HTTP_NOT_FOUND)
+                remember_negative(cache, subdomain, "not_found")
+                return answer_negative("not_found", subdomain, req_id, start_time)
             else
                 ngx.log(ngx.ERR, "[", req_id, "] resolve_error reason=backend_failed subdomain=", subdomain, " err=", err, " elapsed=", elapsed_ms(start_time), "ms")
                 ngx.exit(ngx.HTTP_BAD_GATEWAY)
@@ -625,12 +674,11 @@ local function resolve()
         -- Check if we have routes
         local routes = data.routes
         if not routes or #routes == 0 then
-            ngx.log(ngx.WARN, "[", req_id, "] resolve_error reason=no_routes subdomain=", subdomain, " elapsed=", elapsed_ms(start_time), "ms")
-            if use_default_backend("no_routes subdomain=" .. subdomain, req_id) then
-                return
+            -- a stale answer is not remembered: the backend is asked again once it is back
+            if not stale then
+                remember_negative(cache, subdomain, "no_routes")
             end
-            ngx.exit(ngx.HTTP_NOT_FOUND)
-            return
+            return answer_negative("no_routes", subdomain, req_id, start_time)
         end
 
         ngx.log(ngx.INFO, "[", req_id, "] routes_found count=", #routes)
@@ -647,9 +695,10 @@ local function resolve()
         if not best_route then
             peer = handoff_peer(routes)
             if not peer then
-                ngx.log(ngx.ERR, "[", req_id, "] resolve_error reason=no_route_selected subdomain=", subdomain, " elapsed=", elapsed_ms(start_time), "ms")
-                ngx.exit(ngx.HTTP_BAD_GATEWAY)
-                return
+                if not stale then
+                    remember_negative(cache, subdomain, "no_route_selected", original_scheme)
+                end
+                return answer_negative("no_route_selected", subdomain, req_id, start_time)
             end
         else
             -- Log selected route for debugging

@@ -108,6 +108,7 @@ This separation keeps the gateway simple and stateless.
 | `BACKEND_URL` | Resolution API URL | `http://localhost:8192` |
 | `CACHE_TTL` | Resolution cache TTL in seconds | `60` |
 | `RESOLVE_STALE_TTL` | Serve-stale: how long the last resolution (HTTP routes and TLS passthrough decision) is kept for use while the backend cannot answer (timeout, refused, 5xx; never on a 404). An unreachable backend is then skipped for 30 s. `0` = off | `86400` |
+| `RESOLVE_NEGATIVE_TTL` | Negative cache for HTTP resolution: how long "nothing to proxy" (unknown name, a box with no routes, no usable route) is answered from memory before the backend is asked again. Without it every request to an offline box was one backend lookup, i.e. one Firestore read. A box coming back is seen within this delay. `0` = off | `30` |
 | `DEFAULT_BACKEND` | Fallback URL for unclaimed domains (e.g., `http://landing-page:80`) | Empty (returns 404) |
 | `GATEWAY_TLS_PORT` | TLS listener port (`off` disables it); plain HTTP stays on `80` | `8443` |
 | `GATEWAY_TLS_PROXY_PROTOCOL` | `1` = the TLS listener expects PROXY protocol (behind a TCP passthrough) | `0` |

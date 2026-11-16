@@ -40,16 +40,14 @@ local cjson = require "cjson.safe"
 local config = dofile("/etc/nginx/lua/config.lua")
 
 -- Helper: Generate short request ID for tracing
+-- nginx's $request_id (16 random bytes per request, hex). math.random was never seeded
+-- per worker, so every worker replayed the same sequence: ids repeated across requests.
 local function get_request_id()
-    return string.format("%06x", math.random(0, 0xFFFFFF))
+    return (ngx.var.request_id or ""):sub(1, 6)
 end
 
 -- Helper: Check if request is a WebSocket upgrade
 local function is_websocket_request()
-    -- Check custom header from CF Worker (CF doesn't forward Upgrade header)
-    if ngx.var.http_x_mesh_websocket == "1" then
-        return true
-    end
     local upgrade = ngx.var.http_upgrade
     if not upgrade then
         return false
@@ -410,8 +408,39 @@ local function trusted_gateway(addr)
     return false
 end
 
+-- A hop we run: a private address (Traefik terminating TLS on yundera-prod / nasselle and
+-- forwarding to :80 over the host's docker network, or loopback).
+local function private_hop(addr)
+    if not addr then
+        return false
+    end
+    if addr:match("^10%.") or addr:match("^192%.168%.") or addr:match("^127%.") then
+        return true
+    end
+    local second = tonumber(addr:match("^172%.(%d+)%."))
+    return second ~= nil and second >= 16 and second <= 31
+end
+
+-- X-Forwarded-Proto is believed only from a hop we run: a proxy in front of the plain
+-- :80 listener (private_hop), or a gateway handing a request over. nsp1 and nss1 publish
+-- :80 to the internet, where a client could claim https. Anyone else: the connection's
+-- own scheme. Only http / https are accepted.
+local function forwarded_scheme()
+    local claimed = ngx.var.http_x_forwarded_proto
+    if claimed then
+        claimed = claimed:lower()
+        if claimed == "http" or claimed == "https" then
+            local addr = ngx.var.remote_addr
+            local from_proxy = ngx.var.scheme == "http" and private_hop(addr)
+            if from_proxy or (handoff_claimed() and trusted_gateway(addr)) then
+                return claimed
+            end
+        end
+    end
+    return ngx.var.scheme
+end
+
 local function set_websocket_vars(req_id, backend_url)
-    -- CF Worker sends X-Mesh-WebSocket but not the actual Upgrade header
     -- For HTTP requests, set empty strings (preserves default behavior)
     if is_websocket_request() then
         ngx.var.ws_upgrade = ngx.var.http_upgrade or "websocket"
@@ -439,7 +468,8 @@ end
 
 -- Helper: Build backend URL from route
 -- Always connects via route.ip (no DNS needed), or the box's WireGuard address on a
--- routed tunnel. For domain-type routes, route.domain is used for SNI via proxy_ssl_name.
+-- routed tunnel. The SNI is the box's hop name <label>.box.<zone> (proxy_ssl_name, set in
+-- resolve()), whatever the route type.
 local function build_backend_url_from_route(route)
     local routed_ip = routed_tunnel_ip(route)
     if routed_ip then
@@ -556,12 +586,11 @@ local function resolve()
     -- Store request ID in context for content_handler
     ngx.ctx.req_id = req_id
 
-    -- Host extraction modes:
-    -- - X-Mesh-Route-Host present: CF Worker fallback mode → use it for routing
-    -- - X-Mesh-Route-Host absent: Direct mode → use Host header
-    local host = ngx.var.http_x_mesh_route_host or ngx.var.host
+    -- Routing name: the request's Host (nginx $host: lowercase, no port). Nothing sits
+    -- in front of the gateway, so no other header is believed for it.
+    local host = ngx.var.host
 
-    ngx.log(ngx.INFO, "[", req_id, "] resolve_start host=", host or "nil", " x_mesh_route_host=", ngx.var.http_x_mesh_route_host or "nil")
+    ngx.log(ngx.INFO, "[", req_id, "] resolve_start host=", host or "nil")
 
     if not host then
         ngx.log(ngx.ERR, "[", req_id, "] resolve_error reason=no_host_header")
@@ -573,7 +602,8 @@ local function resolve()
     ngx.ctx.original_host = host
     ngx.ctx.proxy_host = host
 
-    -- Set proxy_host for nginx (used by default backend path)
+    -- Host towards the upstream (box, handoff peer or default backend): the original one,
+    -- which the box's Caddy routes on
     ngx.var.proxy_host = host
 
     -- Extract subdomain (username)
@@ -591,8 +621,9 @@ local function resolve()
     local cache = get_cache()
 
     -- Routes are cached unfiltered: each request filters by its own scheme
-    -- (X-Forwarded-Proto or connection scheme)
-    local original_scheme = ngx.var.http_x_forwarded_proto or ngx.var.scheme
+    -- (forwarded_scheme: a trusted hop's X-Forwarded-Proto, else the connection's)
+    local original_scheme = forwarded_scheme()
+    ngx.var.mesh_forwarded_proto = original_scheme
 
     -- Check cache for routes data (JSON string)
     local best_route = nil
@@ -728,10 +759,6 @@ local function resolve()
 
     -- Set request ID header for correlation in logs
     ngx.req.set_header("X-Request-ID", req_id)
-
-    -- Proxy host for downstream routing (Caddy needs original Host header)
-    -- CF Worker mode: use X-Mesh-Route-Host header; direct mode: use original Host header
-    ngx.var.proxy_host = ngx.var.http_x_mesh_route_host or host
 
     -- Handed over by another gateway: believe the client address it passes on
     if handoff_claimed() and trusted_gateway(ngx.var.remote_addr) then

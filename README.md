@@ -112,12 +112,12 @@ This separation keeps the gateway simple and stateless.
 | `DEFAULT_BACKEND` | Fallback URL for unclaimed domains (e.g., `http://landing-page:80`) | Empty (returns 404) |
 | `GATEWAY_TLS_PORT` | TLS listener port (`off` disables it); plain HTTP stays on `80` | `8443` |
 | `GATEWAY_TLS_PROXY_PROTOCOL` | `1` = the TLS listener expects PROXY protocol (behind a TCP passthrough) | `0` |
-| `GATEWAY_FORWARDED_FOR` | `append` keeps the client's X-Forwarded-For (Cloudflare's Worker puts the client there); `replace` sends only the address the gateway saw (set it once the gateway is the edge) | `append` |
+| `GATEWAY_FORWARDED_FOR` | `append` keeps the client's X-Forwarded-For (for a proxy in front that puts the client there, as the Cloudflare Worker did until its retirement, 2026-11-16); `replace` sends only the address the gateway saw (set it when the gateway is the edge, as Yundera's gateways now are) | `append` |
 | `GATEWAY_TLS_REALIP_FROM` | Sources whose PROXY header gives the client address (with `GATEWAY_TLS_PROXY_PROTOCOL=1`), space-separated CIDRs | private ranges |
 | `GATEWAY_STATE_DIR` | Where the gateway keeps state that must survive a recreate: the mesh CA from its last good fetch, and its gateway certificate. **Mount a volume here** (see below) | `/var/lib/mesh-gateway` |
 | `GATEWAY_PUBLIC_IP` | This gateway's public IPv4, one of the backend's `DNS_GATEWAY_IPS`: names its gateway certificate (handoff, below) | Empty (takes no handoff) |
 | `GATEWAY_CERT_TOKEN` | The backend's `GATEWAY_CERT_TOKEN`, to get the gateway certificate | Empty (takes no handoff) |
-| `GATEWAY_ACME_DNS` | DNS provider for this gateway's public `*.<SERVER_DOMAIN>` certificate (see below): `cloudflare` while Cloudflare holds the zone, `mesh` once our nameservers do (the backend's `/acme-dns`, with `GATEWAY_CERT_TOKEN`), or any lego provider | Empty (self-signed fallback) |
+| `GATEWAY_ACME_DNS` | DNS provider for this gateway's public `*.<SERVER_DOMAIN>` certificate (see below): `mesh` when our nameservers hold the zone (the backend's `/acme-dns`, with `GATEWAY_CERT_TOKEN`; Yundera's zones since the NS switch, staging 2026-11-09, prod 2026-11-14), `cloudflare` for a zone held at Cloudflare, or any lego provider | Empty (self-signed fallback) |
 | `GATEWAY_ACME_SERVER` | Primary ACME directory. Yundera's gateways: ZeroSSL, `https://acme.zerossl.com/v2/DV90` (with EAB below). Let's Encrypt staging for tests: `https://acme-staging-v02.api.letsencrypt.org/directory` | Let's Encrypt production |
 | `GATEWAY_ACME_EAB_KID` / `GATEWAY_ACME_EAB_HMAC` | External Account Binding of the primary CA (ZeroSSL: one EAB credential per gateway, from its dashboard). Passed to lego through its environment, never on the command line | Empty (no EAB) |
 | `GATEWAY_ACME_BACKUP_SERVER` | Backup ACME directory (Let's Encrypt on Yundera's gateways), asked only while the primary has no valid certificate for a name | Empty (no backup) |
@@ -130,6 +130,10 @@ This separation keeps the gateway simple and stateless.
 | `GATEWAY_ACME_EMAIL` | ACME account contact (lego requires one) | `admin@<SERVER_DOMAIN>` |
 | `GATEWAY_ACME_RENEW_DAYS` | Renew when fewer days than this are left | `30` |
 | `CLOUDFLARE_DNS_API_TOKEN` | With `GATEWAY_ACME_DNS=cloudflare`: a token with DNS edit on this zone only, IP-filtered to the gateways | — |
+
+`X-Forwarded-Proto` from a client is believed only from a hop the gateway runs behind: a private
+address on the plain `:80` listener (Traefik terminating TLS on the same host) or a gateway handing a
+request over. From anyone else the connection's own scheme is passed on (`resolver.lua` `forwarded_scheme`).
 
 ### Mesh CA and the state volume
 
@@ -165,9 +169,10 @@ starts on the stored certificate (or the self-signed fallback), orders in the ba
 day; hourly while there is no valid certificate. Cutoff gate G6 in
 `mesh-router-nameserver/docs/cutoff-runbook.md`; design in `phase-1.1-gateway-tls.md` §6.
 
-Before the NS switch the challenge TXT is written through Cloudflare's API
-(`GATEWAY_ACME_DNS=cloudflare` + `CLOUDFLARE_DNS_API_TOKEN`); at the switch, set
-`GATEWAY_ACME_DNS=mesh` and delete the token. `mesh` is lego's httpreq provider against
+For a zone at Cloudflare the challenge TXT is written through its API
+(`GATEWAY_ACME_DNS=cloudflare` + `CLOUDFLARE_DNS_API_TOKEN`); that was Yundera's setup until
+the NS switch (staging 2026-11-09, prod 2026-11-14), which set `GATEWAY_ACME_DNS=mesh` and
+deleted the token. `mesh` is lego's httpreq provider against
 the backend (`BACKEND_URL/acme-dns/present|cleanup`), authenticated with the gateway's
 `GATEWAY_CERT_TOKEN` (already there for the handoff certificate), which may write
 `_acme-challenge.<zone>` in the apex zone (the backend needs `DNS_STATIC_ZONE_FILE`: the
@@ -244,9 +249,10 @@ One key per name (mesh-router-nameserver `docs/phase-1.1-gateway-tls.md`). On
   gateway's fallback `*.<user>.<domain>` when it holds one (previous section); without a
   fallback file they are passed through as before. No `dns` block = passthrough. The flag
   is part of the cached per-user decision: no extra lookup per connection;
-- everything else (dash names through Cloudflare, `gateway.entrypoint.<domain>`, reserved
-  labels, unknown users) is **terminated** here with a self-signed fallback generated at
-  start. Cloudflare's "Full" SSL mode accepts it.
+- everything else (dash names, reserved labels, unknown users) is **terminated** here with
+  the public `*.<domain>` (above), or a self-signed fallback generated at start while there
+  is none. Dash names reach the gateway straight from our nameservers: since the Cloudflare
+  Worker's retirement (2026-11-16) nothing sits in front of it.
 
 Towards a box, the gateway connects with SNI `<user>.box.<domain>` and accepts only a
 certificate from the mesh CA carrying that name (the box's cert0), whatever IP or tunnel
@@ -506,7 +512,7 @@ mesh-router-gateway/
 ## Security Considerations
 
 - No authentication required (public gateway)
-- Rate limiting recommended at edge (e.g., Cloudflare)
+- Rate limiting recommended at the edge, which is the gateway itself (Cloudflare no longer fronts it since 2026-11-16)
 - Resolution backend should be internal network only
 - SSL/TLS required for all external traffic
 

@@ -43,24 +43,25 @@ You can benchmark at different layers to isolate latency:
 
 | Test Point | URL Pattern | What It Tests |
 |------------|-------------|---------------|
-| **A. CF Worker → ip.<zone>** | `https://app-user.domain.com/` | CF Worker direct to PCS via our nameserver (fastest) |
-| **B. CF Worker → Gateway** | Same URL + `X-Mesh-Force: gateway` | CF Worker + OpenResty gateway + PCS |
-| **C. Gateway Direct** | Gateway IP + `Host` header | OpenResty gateway only (bypasses CF Worker) |
+| **A. Dash name (public DNS)** | `https://app-user.domain.com/` | Our nameservers → one of the gateways → PCS (the normal path) |
+| **B. One given gateway** | Same URL pinned to a gateway IP (`--resolve`) | OpenResty gateway + PCS, through that gateway only |
+| **C. Gateway, forced route** | Same as B + `X-Mesh-Force: direct` / `tunnel` | One route of the box (agent or tunnel) |
 | **D. Caddy Direct** | `https://[pcs-ipv6]:10443/` + Host header | Caddy + TLS + container (bypasses gateway) |
 | **E. Container Direct** | `http://[pcs-ipv6]:80/` | Container only (no proxy, no TLS) |
 
 ### Example Test Endpoints
 
 ```bash
-# A. CF Worker → ip.<zone> (default, fastest path)
+# A. Dash name through public DNS (our nameservers answer with the gateways)
 curl -s -D- -o /dev/null -H "X-Mesh-Trace: 1" https://admin-wisera.inojob.com/ | grep -i x-mesh-route
-# Response: x-mesh-route: cf-worker,ip-dns,pcs
+# Response: x-mesh-route: agent,pcs   (or tunnel,pcs / tunnel-routed,pcs / handoff,…)
 
-# B. CF Worker → Gateway (force gateway fallback)
-curl -H "X-Mesh-Trace: 1" -H "X-Mesh-Force: gateway" https://admin-wisera.inojob.com/
-# Response: x-mesh-route: cf-worker,gateway-fallback,pcs
+# B. One given gateway (prod: 151.115.97.163 or 51.15.79.11)
+curl -s -D- -o /dev/null -H "X-Mesh-Trace: 1" \
+     --resolve admin-holyhorse.nsl.sh:443:51.15.79.11 https://admin-holyhorse.nsl.sh/
+# Response: x-mesh-route: agent,pcs
 
-# C. Gateway direct (from staging server, bypasses CF Worker)
+# C. Gateway with a forced route (from the staging server, plain HTTP on the container)
 curl -H "X-Mesh-Trace: 1" -H "X-Mesh-Force: direct" \
      -H "Host: admin-wisera.inojob.com" http://172.30.0.2:80/
 # Response: x-mesh-route: agent,pcs
@@ -173,9 +174,11 @@ Measured from external client to Scaleway Paris PCS:
 | Caddy direct (HTTPS) | ~475 | ~97ms | ~200ms |
 | Full stack (Gateway) | ~42 | ~162ms | ~354ms |
 
-### Routing Path Benchmarks
+### Routing Path Benchmarks (historical, Cloudflare Worker)
 
-Measured with `hey -n 100 -c 10` to inojob.com staging (Feb 2026, before the ip.<zone> path: the direct path then went through nip.io):
+Measured with `hey -n 100 -c 10` to inojob.com staging (Feb 2026, before the ip.<zone> path: the direct path then went through nip.io).
+The first two rows went through the Cloudflare Worker (`mesh-router-gateway-cf`), **retired**: staging
+2026-11-09, prod 2026-11-16 (repo archived). Kept for comparison only; those paths no longer exist.
 
 | Route Path | Avg Latency | Req/sec | X-Mesh-Route |
 |------------|-------------|---------|--------------|
@@ -183,19 +186,19 @@ Measured with `hey -n 100 -c 10` to inojob.com staging (Feb 2026, before the ip.
 | CF Worker → Gateway → PCS | ~182ms | 52 | `cf-worker,gateway-fallback,pcs` |
 | Gateway → agent (direct) | ~445ms | 21 | `agent,pcs` |
 
-**Key findings:**
-- **The direct path is ~4x faster** than gateway fallback (42ms vs 182ms)
+**Key findings (Feb 2026):**
+- **The Worker's direct path was ~4x faster** than its gateway fallback (42ms vs 182ms)
 - Gateway adds significant latency when accessed from staging server (~445ms)
-- The direct path bypasses OpenResty entirely, going directly to PCS via Cloudflare
+- The Worker's direct path bypassed OpenResty, going to the PCS from Cloudflare's edge
 
-**Benchmark commands:**
+**Benchmark commands (current paths):**
 
 ```bash
-# 1. CF Worker default path (ip.<zone> direct)
+# 1. Dash name through public DNS (gateways)
 hey -n 100 -c 10 -H "X-Mesh-Trace: 1" "https://admin-wisera.inojob.com/"
 
-# 2. CF Worker with forced gateway fallback
-hey -n 100 -c 10 -H "X-Mesh-Trace: 1" -H "X-Mesh-Force: gateway" "https://admin-wisera.inojob.com/"
+# 2. Dot name of a live user zone (DNS answers the box itself: no gateway, no trace header)
+hey -n 100 -c 10 "https://admin.<user>.inojob.com/"
 
 # 3. Gateway direct (from staging server)
 hey -n 100 -c 10 -H "X-Mesh-Trace: 1" -H "X-Mesh-Force: direct" \
@@ -224,37 +227,34 @@ Use the `X-Mesh-Trace` header to see the exact routing path taken:
 ```bash
 # Add X-Mesh-Trace header to see route path in response
 curl -s -D- -o /dev/null -H "X-Mesh-Trace: 1" https://admin-wisera.inojob.com/ | grep x-mesh-route
-# Output: x-mesh-route: cf-worker,ip-dns,pcs
+# Output: x-mesh-route: agent,pcs
 ```
 
-The `X-Mesh-Route` response header shows the path taken:
-- `cf-worker` - Request went through Cloudflare Worker
-- `ip-dns` - Used the ip.<zone> direct path (not gateway fallback)
-- `ip-dns-fail` / `sslip.io` - ip.<zone> failed, retried on `<app>-<ip>.sslip.io`
-- `gateway-fallback` - Used OpenResty gateway (no usable direct route, or forced)
-- `direct` / `agent` - Route was from mesh-router-agent (direct IP)
+The `X-Mesh-Route` response header, set by the OpenResty gateway, shows the path taken:
+- `agent` - Route was from mesh-router-agent (the box's public IP)
 - `tunnel` - Route was from mesh-router-tunnel (WireGuard)
+- `tunnel-routed` - Tunnel route reached through the box's routed WireGuard address
+- `handoff` / `retry,handoff` - Handed to the gateway that holds the box's tunnel (see README, "Handoff between gateways")
 - `pcs` - Final destination is Personal Cloud Server
+
+Dot names (`<app>.<user>.<zone>`) of a live user zone resolve to the box itself and carry no
+`X-Mesh-Route`. The `cf-worker`, `ip-dns`, `sslip.io` and `gateway-fallback` segments came from
+the Cloudflare Worker and no longer appear (retired 2026-11-16).
 
 ### Force Specific Routes
 
 Use `X-Mesh-Force` header to force a specific routing path for testing:
 
 ```bash
-# Force gateway fallback (bypass the direct paths)
-curl -H "X-Mesh-Force: gateway" https://admin-wisera.inojob.com/
-
 # Force direct (agent) route in gateway
-curl -H "X-Mesh-Force: direct" -H "Host: admin-wisera.inojob.com" https://gateway.entrypoint.inojob.com/
+curl -H "X-Mesh-Trace: 1" -H "X-Mesh-Force: direct" https://admin-wisera.inojob.com/
 
 # Force tunnel route in gateway
-curl -H "X-Mesh-Force: tunnel" -H "Host: admin-wisera.inojob.com" https://gateway.entrypoint.inojob.com/
+curl -H "X-Mesh-Trace: 1" -H "X-Mesh-Force: tunnel" https://admin-wisera.inojob.com/
 ```
 
 | X-Mesh-Force Value | Effect |
 |--------------------|--------|
-| `sslip` | CF Worker skips ip.<zone>, uses `<app>-<ip>.sslip.io` |
-| `gateway` | CF Worker skips the direct paths, uses gateway fallback |
 | `direct` | OpenResty gateway prefers route with source="agent" |
 | `tunnel` | OpenResty gateway prefers route with source="tunnel" |
 

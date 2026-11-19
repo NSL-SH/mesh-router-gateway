@@ -85,8 +85,10 @@ local function candidate_label(name)
     if not label then
         return nil
     end
-    if prefix == label and label:find("-", 1, true) then
-        return nil -- dash form: the gateway's name
+    if label:find("-", 1, true) then
+        -- a user label is [a-z0-9]+: <app>-<user> is a dash name (the gateway's), and
+        -- <x>.<app>-<user> no one's (scanners): neither is worth a backend lookup
+        return nil
     end
     if RESERVED[label] then
         return nil

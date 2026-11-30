@@ -54,10 +54,13 @@ if [ "${FALLBACK_PROPAGATION_WAIT}" != "off" ] && [ -n "${FALLBACK_PROPAGATION_W
     GATEWAY_ACME_LEGO_ARGS="${GATEWAY_ACME_LEGO_ARGS} --dns.propagation-wait ${FALLBACK_PROPAGATION_WAIT}"
 fi
 # A fallback order is bounded much tighter than the public *.<zone> one (900 s): with the
-# fixed DNS wait it takes ~25 s when the CA answers, and ZeroSSL sometimes never finishes
-# validating (staging 2026-11-30: 15 min, then killed). Cut it after FALLBACK_RUN_TIMEOUT
-# so the backup CA (acme_obtain) serves the waiting box within minutes.
-GATEWAY_ACME_RUN_TIMEOUT="${FALLBACK_RUN_TIMEOUT:-180}"
+# fixed DNS wait it takes ~25 s when the CA answers, and ZeroSSL often never finishes
+# validating (staging 2026-11-30: 3 orders of 5 hung, the old gateway's too). A new
+# user's order (a box waits) is cut after FALLBACK_RUN_TIMEOUT_NEW, so the backup CA
+# (acme_obtain) serves it within two minutes; a renewal, with weeks left, gets
+# FALLBACK_RUN_TIMEOUT and so spends the backup's weekly budget less.
+FALLBACK_RUN_TIMEOUT_NEW="${FALLBACK_RUN_TIMEOUT_NEW:-90}"
+FALLBACK_RUN_TIMEOUT="${FALLBACK_RUN_TIMEOUT:-300}"
 
 log() { echo "fallback-certs: $*"; }
 
@@ -142,7 +145,7 @@ new_first() {
 }
 
 RENEW_SECONDS=$(( GATEWAY_ACME_RENEW_DAYS * 86400 ))
-log "every ${FALLBACK_POLL}s from ${BACKEND_URL}/gateway/fallback-labels, CA ${GATEWAY_ACME_SERVER}${GATEWAY_ACME_BACKUP_SERVER:+ (backup ${GATEWAY_ACME_BACKUP_SERVER})}, new labels first (retry ${FALLBACK_RETRY_NEW}s), propagation wait ${FALLBACK_PROPAGATION_WAIT}, run bound ${GATEWAY_ACME_RUN_TIMEOUT}s"
+log "every ${FALLBACK_POLL}s from ${BACKEND_URL}/gateway/fallback-labels, CA ${GATEWAY_ACME_SERVER}${GATEWAY_ACME_BACKUP_SERVER:+ (backup ${GATEWAY_ACME_BACKUP_SERVER})}, new labels first (retry ${FALLBACK_RETRY_NEW}s), propagation wait ${FALLBACK_PROPAGATION_WAIT}, run bound ${FALLBACK_RUN_TIMEOUT_NEW}s new / ${FALLBACK_RUN_TIMEOUT}s renewal"
 sleep 15
 while :; do
     AGAIN=0
@@ -158,7 +161,12 @@ while :; do
             retry_due "${label}" || continue
             HAD=0
             [ -s "${FALLBACK_DIR}/${label}.pem" ] && HAD=1
-            [ "${HAD}" = 1 ] || log "${label}: new label, ordering *.${domain}"
+            if [ "${HAD}" = 1 ]; then
+                GATEWAY_ACME_RUN_TIMEOUT="${FALLBACK_RUN_TIMEOUT}"
+            else
+                GATEWAY_ACME_RUN_TIMEOUT="${FALLBACK_RUN_TIMEOUT_NEW}"
+                log "${label}: new label, ordering *.${domain}"
+            fi
             acme_obtain "${domain}" || true
             # a still-valid older certificate keeps serving while a renewal fails
             install_label "${label}" || log "${label}: no valid certificate to serve"

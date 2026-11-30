@@ -129,7 +129,7 @@ This separation keeps the gateway simple and stateless.
 | `FALLBACK_POLL` | Seconds between two reads of the live and pending users (`/gateway/fallback-labels`) | `20` |
 | `FALLBACK_RETRY_NEW` | Seconds before a failed order of a user with no fallback yet is retried (doubling); renewals wait `FALLBACK_RETRY_MIN` (600) | `60` |
 | `FALLBACK_PROPAGATION_WAIT` | Fixed DNS-01 wait of the fallback orders instead of lego's propagation check (`off` = lego's check) | `15s` |
-| `FALLBACK_RUN_TIMEOUT` | Bound on one fallback order (seconds), then the backup CA is asked: ZeroSSL sometimes never finishes validating. The public `*.<zone>` keeps `GATEWAY_ACME_RUN_TIMEOUT` (900) | `180` |
+| `FALLBACK_RUN_TIMEOUT_NEW` / `FALLBACK_RUN_TIMEOUT` | Bound on one fallback order (seconds) for a new user / a renewal, then the backup CA is asked: ZeroSSL often never finishes validating. The public `*.<zone>` keeps `GATEWAY_ACME_RUN_TIMEOUT` (900) | `90` / `300` |
 | `GATEWAY_ACME_EMAIL` | ACME account contact (lego requires one) | `admin@<SERVER_DOMAIN>` |
 | `GATEWAY_ACME_RENEW_DAYS` | Renew when fewer days than this are left | `30` |
 | `CLOUDFLARE_DNS_API_TOKEN` | With `GATEWAY_ACME_DNS=cloudflare`: a token with DNS edit on this zone only, IP-filtered to the gateways | — |

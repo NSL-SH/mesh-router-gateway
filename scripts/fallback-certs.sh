@@ -53,6 +53,11 @@ done
 if [ "${FALLBACK_PROPAGATION_WAIT}" != "off" ] && [ -n "${FALLBACK_PROPAGATION_WAIT}" ]; then
     GATEWAY_ACME_LEGO_ARGS="${GATEWAY_ACME_LEGO_ARGS} --dns.propagation-wait ${FALLBACK_PROPAGATION_WAIT}"
 fi
+# A fallback order is bounded much tighter than the public *.<zone> one (900 s): with the
+# fixed DNS wait it takes ~25 s when the CA answers, and ZeroSSL sometimes never finishes
+# validating (staging 2026-11-30: 15 min, then killed). Cut it after FALLBACK_RUN_TIMEOUT
+# so the backup CA (acme_obtain) serves the waiting box within minutes.
+GATEWAY_ACME_RUN_TIMEOUT="${FALLBACK_RUN_TIMEOUT:-180}"
 
 log() { echo "fallback-certs: $*"; }
 
@@ -137,7 +142,7 @@ new_first() {
 }
 
 RENEW_SECONDS=$(( GATEWAY_ACME_RENEW_DAYS * 86400 ))
-log "every ${FALLBACK_POLL}s from ${BACKEND_URL}/gateway/fallback-labels, CA ${GATEWAY_ACME_SERVER}${GATEWAY_ACME_BACKUP_SERVER:+ (backup ${GATEWAY_ACME_BACKUP_SERVER})}, new labels first (retry ${FALLBACK_RETRY_NEW}s), propagation wait ${FALLBACK_PROPAGATION_WAIT}"
+log "every ${FALLBACK_POLL}s from ${BACKEND_URL}/gateway/fallback-labels, CA ${GATEWAY_ACME_SERVER}${GATEWAY_ACME_BACKUP_SERVER:+ (backup ${GATEWAY_ACME_BACKUP_SERVER})}, new labels first (retry ${FALLBACK_RETRY_NEW}s), propagation wait ${FALLBACK_PROPAGATION_WAIT}, run bound ${GATEWAY_ACME_RUN_TIMEOUT}s"
 sleep 15
 while :; do
     AGAIN=0

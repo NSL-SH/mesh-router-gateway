@@ -180,14 +180,20 @@ local function lookup_cached(label)
     return target
 end
 
--- True when this gateway holds a fallback certificate for the label (cached CACHE_TTL).
+-- How long "no fallback file" is cached: short, so a certificate that lands while a new
+-- box is being handed over is used within seconds (one file open per handshake at most
+-- every FALLBACK_MISS_TTL for a user without one).
+local FALLBACK_MISS_TTL = 5
+
+-- True when this gateway holds a fallback certificate for the label (cached CACHE_TTL,
+-- a miss FALLBACK_MISS_TTL).
 local function has_fallback(label)
     local cache = ngx.shared.sni_routes
     local key = "fb:" .. label
     local held = cache:get(key)
     if held == nil then
         held = fallback_certs.has(label)
-        cache:set(key, held, CACHE_TTL)
+        cache:set(key, held, held and CACHE_TTL or FALLBACK_MISS_TTL)
     end
     return held
 end

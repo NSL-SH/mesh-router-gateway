@@ -22,6 +22,9 @@ local config = require "config"
 local _M = {}
 
 local CACHE_TTL = 60
+-- a missing or unusable file is asked again sooner: a new user's certificate lands while
+-- the box is being handed over
+local MISS_TTL = 5
 local dir = config.fallback_dir or ""
 
 local lrucache = require "resty.lrucache"
@@ -94,7 +97,7 @@ function _M.serve()
     local entry = cache:get(label)
     if entry == nil then
         entry = load(label)
-        cache:set(label, entry, CACHE_TTL)
+        cache:set(label, entry, entry and CACHE_TTL or MISS_TTL)
     end
     if not entry then
         return

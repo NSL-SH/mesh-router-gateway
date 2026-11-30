@@ -126,7 +126,9 @@ This separation keeps the gateway simple and stateless.
 | `GATEWAY_ACME_HTTP_TIMEOUT` | Seconds one ACME request may take (lego `--http-timeout`; lego's own default is none, and a CA that accepts the connection and never answers held a run for good) | `60` |
 | `GATEWAY_ACME_RUN_TIMEOUT` | Seconds one lego run may take before it is killed (TERM, KILL 30 s later), so a stuck run can't hold the lock both certificate loops share. A killed run's Cloudflare challenge TXT is removed by the gateway (lego can't), since a leftover makes the next order fail | `900` |
 | `GATEWAY_FALLBACK_CERTS` | `on`: hold a fallback `*.<user>.<zone>` per live user and terminate a user's dot names with it while the box has no trusted certificate (below). DNS-01 always through the backend's acme-dns (users' zones are ours, whatever `GATEWAY_ACME_DNS` says for the parent zone): needs `GATEWAY_CERT_TOKEN` | `off` |
-| `FALLBACK_POLL` | Seconds between two reads of the live users (`/gateway/fallback-labels`) | `60` |
+| `FALLBACK_POLL` | Seconds between two reads of the live and pending users (`/gateway/fallback-labels`) | `20` |
+| `FALLBACK_RETRY_NEW` | Seconds before a failed order of a user with no fallback yet is retried (doubling); renewals wait `FALLBACK_RETRY_MIN` (600) | `60` |
+| `FALLBACK_PROPAGATION_WAIT` | Fixed DNS-01 wait of the fallback orders instead of lego's propagation check (`off` = lego's check) | `15s` |
 | `GATEWAY_ACME_EMAIL` | ACME account contact (lego requires one) | `admin@<SERVER_DOMAIN>` |
 | `GATEWAY_ACME_RENEW_DAYS` | Renew when fewer days than this are left | `30` |
 | `CLOUDFLARE_DNS_API_TOKEN` | With `GATEWAY_ACME_DNS=cloudflare`: a token with DNS edit on this zone only, IP-filtered to the gateways | — |
@@ -187,11 +189,17 @@ With `GATEWAY_FALLBACK_CERTS=on` (backend 2.0.62+), the gateway holds a fallback
 while the box has no trusted certificate of its own (just created, rebuilt, its order
 refused). `scripts/fallback-certs.sh`:
 
-- reads the live users every `FALLBACK_POLL` seconds (`GET /gateway/fallback-labels`,
-  `GATEWAY_CERT_TOKEN`); dormant zones are left out: they publish no challenge TXT and
-  their dot names are asked by nobody;
+- reads the live and pending users every `FALLBACK_POLL` seconds (`GET /gateway/fallback-labels`,
+  `GATEWAY_CERT_TOKEN`). Pending = a zone the backend (2.0.72+) created when the domain was
+  assigned, before any box: the certificate is ordered while the box is being set up.
+  Other dormant zones are left out: they publish no challenge TXT and their dot names are
+  asked by nobody;
 - orders or renews each user's wildcard through the same two CAs as `*.<zone>`, one at a
-  time; a failed order waits 10 min, doubling up to 6 h, before the next try;
+  time, **new users first** (no certificate yet: a handover waits for it), re-reading the
+  list after each renewal so a new user never queues behind renewals; a failed order waits
+  60 s for a new user, 10 min for a renewal, doubling up to 6 h, before the next try. The
+  DNS-01 wait is a fixed `FALLBACK_PROPAGATION_WAIT` (15 s) instead of lego's check, which
+  for a zone created a minute ago can look in the parent zone and wait 5 min for nothing;
 - keeps the certificate to serve in `GATEWAY_STATE_DIR/fallback/<user>.pem` (chain + key,
   replaced atomically, readable by nginx's workers: `root:nobody` 0640);
 - writes `fallback/index.json`, served at `/.well-known/mesh-gateway/fallback`

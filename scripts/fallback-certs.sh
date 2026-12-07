@@ -11,8 +11,8 @@
 #     challenge TXT and their dot names are asked by nobody;
 #   - for each label without a certificate valid GATEWAY_ACME_RENEW_DAYS more: order or
 #     renew it (acme_obtain: primary CA, then the backup), one at a time, NEW LABELS FIRST
-#     (no certificate yet: a box is being set up and its handover waits for it, Trello
-#     #1076). After a renewal the list is read again, so a user listed meanwhile never
+#     (no certificate yet: a box is being set up and its handover waits for it).
+#     After a renewal the list is read again, so a user listed meanwhile never
 #     queues behind a batch of renewals;
 #   - a label whose order failed waits before the next try, so a failing CA is not
 #     hammered: FALLBACK_RETRY_NEW (60 s) for a label never held, FALLBACK_RETRY_MIN
